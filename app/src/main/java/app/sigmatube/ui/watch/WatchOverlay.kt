@@ -353,7 +353,14 @@ fun WatchOverlay(
         )
 
         if (isLandscape) {
-            Row(Modifier.fillMaxSize().background(Color.Black)) {
+            Row(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+                    // Taps on empty spots (e.g. the comments header) must not reach the page
+                    // underneath, where they would open whatever video sits there.
+                    .clickable(interactionSource = null, indication = null) {},
+            ) {
                 Box(Modifier.weight(1f).fillMaxHeight().then(expandedDrag)) {
                     PlayerSlot(viewModel, state, ui, interactive = true, isFullscreen = true,
                         onToggleFullscreen = { setFullscreen(false) }, onMinimize = { setFullscreen(false) },
@@ -699,6 +706,7 @@ private fun PlayerSlot(
                 onRetry = viewModel::retry,
                 modifier = Modifier.fillMaxSize(),
                 actions = actions,
+                sponsorSegments = if (music) emptyList() else state.sponsorSegments,
             )
             // Music page: the thumbnail covers the black frame until the song actually starts.
             androidx.compose.animation.AnimatedVisibility(
@@ -736,7 +744,7 @@ private fun FullscreenRecommendations(
             Modifier
                 .fillMaxWidth()
                 .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f))))
-                .padding(top = 32.dp, bottom = 56.dp),
+                .padding(top = 32.dp, bottom = 16.dp),
         ) {
             Text(
                 "Vidéos suggérées",

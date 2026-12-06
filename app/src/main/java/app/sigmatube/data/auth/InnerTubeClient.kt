@@ -74,6 +74,19 @@ class InnerTubeClient(
 
     suspend fun homeFeed(page: Page? = null): PagedResult<VideoItem> = browse("FEwhat_to_watch", page)
 
+    /** "Up next" suggestions of a video, used to freshen the home feed from what was watched. */
+    suspend fun related(videoId: String): List<VideoItem> = withContext(Dispatchers.IO) {
+        val json = post("next", JSONObject().put("videoId", videoId), requireAuth = false)
+        val videos = mutableListOf<VideoItem>()
+        walk(json) { key, obj ->
+            when (key) {
+                "compactVideoRenderer" -> parseVideoRenderer(obj)?.let(videos::add)
+                "lockupViewModel" -> parseLockup(obj)?.let(videos::add)
+            }
+        }
+        videos.filterNot { it.url.endsWith(videoId) }.distinctBy { it.url }
+    }
+
     /** Account playlists: "LL" = liked videos, "WL" = watch later. */
     suspend fun accountPlaylist(id: String, page: Page? = null): PagedResult<VideoItem> = browse("VL$id", page)
 

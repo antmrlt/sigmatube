@@ -1,6 +1,7 @@
 package app.sigmatube
 
 import android.app.Application
+import app.sigmatube.data.SponsorBlock
 import app.sigmatube.data.AppSettings
 import app.sigmatube.data.Downloads
 import app.sigmatube.data.LocalPlaylists
@@ -67,6 +68,7 @@ class AppContainer(app: Application) {
     val settings = AppSettings(app)
     val history = LocalHistory(app, settings)
     val watchProgress = WatchProgress(app)
+    val sponsorBlock = SponsorBlock(httpClient)
     val playlists = LocalPlaylists(app)
     val musicPrefs = MusicPreferences(app)
     val downloads = Downloads(app, httpClient, repository)
