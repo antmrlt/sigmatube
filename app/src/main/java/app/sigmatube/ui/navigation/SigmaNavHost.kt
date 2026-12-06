@@ -174,7 +174,7 @@ fun SigmaNavHost(
     val showBottomBar = listOf(LoginRoute::class, SettingsRoute::class).none { destination?.hasRoute(it) == true }
 
     // Activity-scoped (we're outside any NavHost destination here).
-    val watch: WatchViewModel = viewModel { WatchViewModel(repository, container.playerManager, container.innerTube, container.account, container.settings, container.history, container.hiddenChannels, container.watchProgress) }
+    val watch: WatchViewModel = viewModel { WatchViewModel(repository, container.playerManager, container.innerTube, container.account, container.settings, container.history, container.hiddenChannels, container.watchProgress, container.sponsorBlock) }
     val watchState by watch.state.collectAsStateWithLifecycle()
     val sheet = remember { WatchSheetState() }
     val scope = rememberCoroutineScope()
@@ -332,6 +332,8 @@ fun SigmaNavHost(
                         val search = searches[page]
                         val searchState by search.state.collectAsStateWithLifecycle()
                         if (searchState.active) {
+                            // Tapping this tab's icon again leaves the search for the tab's page.
+                            LaunchedEffect(search, page) { tabReselect.filter { it == page }.collect { search.close() } }
                             SearchScreen(
                                 viewModel = search,
                                 isCurrent = page == pagerState.currentPage && onTabs && !watchCovers,
@@ -359,7 +361,7 @@ fun SigmaNavHost(
                         CompositionLocalProvider(LocalTabReselect provides reselect) {
                         when (page) {
                             0 -> HomeScreen(
-                                viewModel = viewModel { HomeViewModel(repository, container.innerTube, container.account, container.settings) },
+                                viewModel = viewModel { HomeViewModel(repository, container.innerTube, container.account, container.settings, container.history, container.watchProgress) },
                                 onVideoClick = { openVideo(it.url) },
                                 onChannelClick = { navController.navigate(ChannelRoute(it)) },
                             )

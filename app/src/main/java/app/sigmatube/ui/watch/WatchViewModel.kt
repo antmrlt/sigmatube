@@ -76,6 +76,8 @@ data class WatchState(
     val preview: VideoItem? = null,
     /** The previous video's suggestions, kept on screen while the next one loads (music page). */
     val previewRelated: List<VideoItem> = emptyList(),
+    /** SponsorBlock segments of the current video, offered as "Passer le sponsor". */
+    val sponsorSegments: List<app.sigmatube.data.SponsorSegment> = emptyList(),
 )
 
 /**
@@ -91,6 +93,7 @@ class WatchViewModel(
     private val history: LocalHistory,
     private val hiddenChannels: HiddenChannels,
     private val watchProgress: WatchProgress,
+    private val sponsorBlock: app.sigmatube.data.SponsorBlock,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(WatchState(speed = settings.state.value.defaultSpeed))
@@ -452,6 +455,15 @@ class WatchViewModel(
         load(url, startPositionMs = player.currentPosition)
     }
 
+    private fun loadSponsorSegments(url: String) {
+        if (_state.value.sponsorSegments.isNotEmpty()) return
+        val id = app.sigmatube.data.videoIdOf(url) ?: return
+        viewModelScope.launch {
+            val segments = runCatching { sponsorBlock.segments(id) }.getOrDefault(emptyList())
+            _state.update { if (it.url == url) it.copy(sponsorSegments = segments) else it }
+        }
+    }
+
     private fun load(url: String, startPositionMs: Long) {
         loadJob = viewModelScope.launch {
             runCatching { repository.video(url) }
@@ -461,6 +473,7 @@ class WatchViewModel(
                     if (_state.value.musicView) history.addMusic(details.toItem())
                     _state.update { it.copy(details = details, isLoading = false, error = null) }
                     startPlayback(details, startPositionMs)
+                    loadSponsorSegments(url)
                 }
                 .onFailure { e -> _state.update { it.copy(isLoading = false, error = e) } }
         }

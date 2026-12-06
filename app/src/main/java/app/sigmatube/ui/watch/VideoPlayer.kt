@@ -1,6 +1,14 @@
 package app.sigmatube.ui.watch
 
 import app.sigmatube.ui.theme.AppIcons
+import app.sigmatube.data.SponsorSegment
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.foundation.border
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -154,6 +162,7 @@ fun VideoPlayer(
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
     actions: PlayerActions? = null,
+    sponsorSegments: List<SponsorSegment> = emptyList(),
 ) {
     val seekMs = LocalSeekMs.current
     var controlsVisible by remember { mutableStateOf(true) }
@@ -243,8 +252,17 @@ fun VideoPlayer(
             )
         }
 
+        val hudShown = seekFeedback == 0 && (controlsVisible || !ui.isPlaying)
+        // Width of the "Passer le sponsor" pill while it's shown, 0 otherwise.
+        var skipWidthPx by remember { mutableIntStateOf(0) }
+        val density = LocalDensity.current
+        val fullscreenShift by animateDpAsState(
+            if (skipWidthPx > 0) with(density) { skipWidthPx.toDp() } + 6.dp else 0.dp,
+            spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow),
+            label = "fullscreenShift",
+        )
         AnimatedVisibility(
-            visible = seekFeedback == 0 && (controlsVisible || !ui.isPlaying),
+            visible = hudShown,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.fillMaxSize(),
@@ -260,8 +278,31 @@ fun VideoPlayer(
                 onSettings = onSettings,
                 actions = actions,
                 onInteraction = { interactionTick++ },
+                fullscreenShift = fullscreenShift,
             )
         }
+
+        // On the row of the fullscreen toggle, at its right end (the toggle slides left to make
+        // room). Fullscreen without controls: lower, since that row and the seek bar are hidden.
+        val skipBottom by animateDpAsState(
+            when {
+                isFullscreen && hudShown -> 90.dp
+                isFullscreen -> 36.dp
+                else -> 16.dp
+            },
+            spring(stiffness = Spring.StiffnessMediumLow),
+            label = "skipBottom",
+        )
+        SkipSponsorButton(
+            player = player,
+            ui = ui,
+            segments = sponsorSegments,
+            hudShown = hudShown,
+            onWidthChange = { skipWidthPx = it },
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = if (isFullscreen) 24.dp else 12.dp, bottom = skipBottom),
+        )
 
         if (ui.isBuffering) {
             CircularProgressIndicator(
@@ -277,6 +318,7 @@ fun VideoPlayer(
         val showBar = !isFullscreen || controlsShown || scrubFraction != null
         if (showBar) SeekBar(
             ui = ui,
+            segments = sponsorSegments,
             showThumb = controlsShown || scrubFraction != null,
             scrubFraction = scrubFraction,
             onScrub = {
@@ -295,6 +337,75 @@ fun VideoPlayer(
         )
     }
 }
+
+private val SponsorYellow = Color(0xFFFFD000)
+
+/**
+ * "Passer le sponsor", like Netflix's "Passer l'intro": shown when playback enters a sponsored
+ * segment, jumps to its end on tap, and goes away by itself after a few seconds of playback
+ * otherwise. Seeking, pausing or showing the controls inside the segment brings it back.
+ */
+@Composable
+private fun SkipSponsorButton(
+    player: Player,
+    ui: PlayerUiState,
+    segments: List<SponsorSegment>,
+    hudShown: Boolean,
+    onWidthChange: (Int) -> Unit,
+    modifier: Modifier,
+) {
+    // Not in the last half second: the button would only flash.
+    val current = segments.firstOrNull { ui.position >= it.startMs && ui.position < it.endMs - 500 }
+    var timedOut by remember { mutableStateOf<SponsorSegment?>(null) }
+    // A seek (even inside the same segment) gives the button another chance.
+    var seeks by remember { mutableIntStateOf(0) }
+    DisposableEffect(player) {
+        val listener = object : Player.Listener {
+            override fun onPositionDiscontinuity(old: Player.PositionInfo, new: Player.PositionInfo, reason: Int) {
+                if (reason == Player.DISCONTINUITY_REASON_SEEK) seeks++
+            }
+        }
+        player.addListener(listener)
+        onDispose { player.removeListener(listener) }
+    }
+    // Only playing time counts (not loading after a seek, nor pause).
+    LaunchedEffect(current, seeks, ui.isPlaying) {
+        timedOut = null
+        if (current != null && ui.isPlaying) {
+            delay(SKIP_BUTTON_MS)
+            timedOut = current
+        }
+    }
+    // Keeps the label during the fade-out.
+    var shown by remember { mutableStateOf<SponsorSegment?>(null) }
+    if (current != null) shown = current
+    // Like Netflix: gone after a few seconds, back whenever the controls are shown.
+    val visible = current != null && !ui.isEnded && (current != timedOut || hudShown)
+    var widthPx by remember { mutableIntStateOf(0) }
+    LaunchedEffect(visible, widthPx) { onWidthChange(if (visible) widthPx else 0) }
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn() + slideInHorizontally { it / 3 },
+        exit = fadeOut(),
+        modifier = modifier,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .onSizeChanged { widthPx = it.width }
+                .clip(CircleShape)
+                .background(Color.White)
+                .clickable { shown?.let { player.seekTo(it.endMs) } }
+                .padding(start = 16.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
+        ) {
+            Text("Passer le sponsor", color = Color.Black, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.width(6.dp))
+            Icon(Icons.Rounded.SkipNext, contentDescription = null, tint = Color.Black, modifier = Modifier.size(20.dp))
+        }
+    }
+}
+
+private const val SKIP_BUTTON_MS = 6_000L
 
 /** Everything the YouTube-style controls can trigger (null pieces simply hide their button). */
 class PlayerActions(
@@ -329,6 +440,7 @@ private fun Controls(
     onMinimize: () -> Unit,
     onSettings: () -> Unit,
     onInteraction: () -> Unit,
+    fullscreenShift: Dp = 0.dp,
 ) {
     fun act(block: () -> Unit) { block(); onInteraction() }
     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.5f))) {
@@ -423,7 +535,7 @@ private fun Controls(
                     .padding(horizontal = 10.dp, vertical = 4.dp),
             )
             Spacer(Modifier.weight(1f))
-            IconButton(onClick = onToggleFullscreen) {
+            IconButton(onClick = onToggleFullscreen, modifier = Modifier.offset(x = -fullscreenShift)) {
                 Icon(
                     if (isFullscreen) Icons.Rounded.CloseFullscreen else Icons.Rounded.OpenInFull,
                     if (isFullscreen) "Quitter le plein écran" else "Plein écran",
@@ -530,6 +642,7 @@ private fun AutoplaySwitch(enabled: Boolean, onClick: () -> Unit) {
 @Composable
 private fun SeekBar(
     ui: PlayerUiState,
+    segments: List<SponsorSegment>,
     showThumb: Boolean,
     scrubFraction: Float?,
     onScrub: (Float) -> Unit,
@@ -565,6 +678,18 @@ private fun SeekBar(
         Box(Modifier.fillMaxWidth().height(barHeight).background(Color.White.copy(alpha = 0.3f)))
         Box(Modifier.fillMaxWidth(buffered).height(barHeight).background(Color.White.copy(alpha = 0.5f)))
         Box(Modifier.fillMaxWidth(played).height(barHeight).background(Accent))
+        // Sponsored parts, in yellow.
+        segments.forEach { s ->
+            val start = (s.startMs.toFloat() / duration).coerceIn(0f, 1f)
+            val end = (s.endMs.toFloat() / duration).coerceIn(0f, 1f)
+            if (end > start) Box(
+                Modifier
+                    .offset(x = with(density) { (constraints.maxWidth * start).toDp() })
+                    .width(with(density) { (constraints.maxWidth * (end - start)).toDp() })
+                    .height(barHeight)
+                    .background(SponsorYellow),
+            )
+        }
         if (showThumb) {
             val thumb = if (scrubFraction != null) 16.dp else 12.dp
             val x = with(density) { (constraints.maxWidth * played).toDp() } - thumb / 2

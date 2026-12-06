@@ -79,6 +79,12 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.SharingStarted
 import app.sigmatube.data.AppSettings
+import app.sigmatube.data.LocalHistory
+import app.sigmatube.data.WatchProgress
+import app.sigmatube.data.videoIdOf
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import org.schabi.newpipe.extractor.Page
 
@@ -99,13 +105,26 @@ class HomeViewModel(
     private val innerTube: InnerTubeClient,
     private val account: AccountManager,
     settings: AppSettings,
+    private val history: LocalHistory,
+    private val progress: WatchProgress,
 ) : ViewModel() {
 
     val hideLives = settings.state.map { it.hideLives }.stateIn(viewModelScope, SharingStarted.Eagerly, settings.state.value.hideLives)
 
+    /**
+     * Ids of videos watched to the end in SigmaTube, kept out of the feed. Videos left halfway
+     * stay: the feed can offer to finish them.
+     */
+    private val watchedIds: StateFlow<Set<String>> = progress.fractions
+        .map { p -> p.filterValues { it >= FINISHED }.keys }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
+
     private val _state = MutableStateFlow(HomeUiState())
     val state: StateFlow<HomeUiState> = _state
     private var job: Job? = null
+
+    /** Videos already shown since the app started: a refresh puts new ones first. */
+    private val shown = HashSet<String>()
 
     init {
         viewModelScope.launch {
@@ -135,17 +154,56 @@ class HomeViewModel(
         }
         job = viewModelScope.launch {
             runCatching {
-                when {
-                    selected != null -> repository.category(selected) to null
-                    account.isLoggedIn -> innerTube.homeFeed().let { it.items to it.nextPage }
-                    else -> repository.discover() to null
+                if (selected != null) return@runCatching arrange(repository.category(selected), emptyList(), refreshing) to null
+                coroutineScope {
+                    val fromHistory = async { fromHistory() }
+                    val (base, next) = if (account.isLoggedIn) {
+                        // Two pages, so a refresh has more than the same first screen to pick from.
+                        val first = innerTube.homeFeed()
+                        val second = first.nextPage?.let { runCatching { innerTube.homeFeed(it) }.getOrNull() }
+                        (first.items + second?.items.orEmpty()) to (second?.nextPage ?: first.nextPage.takeIf { second == null })
+                    } else {
+                        repository.discover() to null
+                    }
+                    arrange(base, fromHistory.await(), refreshing) to next
                 }
             }.onSuccess { (videos, next) ->
+                if (videos.isEmpty()) error("Aucune vidéo disponible pour le moment")
+                shown += videos.mapNotNull { videoIdOf(it.url) }
                 _state.update { it.copy(videos = videos, nextPage = next, isLoading = false, isRefreshing = false) }
             }.onFailure { e ->
                 _state.update { it.copy(isLoading = false, isRefreshing = false, error = e) }
             }
         }
+    }
+
+    /** Suggestions after a few videos watched recently, picked at random each time. */
+    private suspend fun fromHistory(): List<VideoItem> = coroutineScope {
+        history.watched.value.take(RECENT_POOL).shuffled().take(SEEDS)
+            .mapNotNull { videoIdOf(it.url) }
+            .map { id -> async { runCatching { innerTube.related(id).shuffled().take(PER_SEED) }.getOrDefault(emptyList()) } }
+            .awaitAll().flatten()
+    }
+
+    /**
+     * Drops watched videos, then puts the ones not shown yet first. A refresh shuffles them so
+     * the feed changes even when YouTube answers the same list.
+     */
+    private fun arrange(base: List<VideoItem>, extra: List<VideoItem>, refreshing: Boolean): List<VideoItem> {
+        val watched = watchedIds.value
+        fun List<VideoItem>.clean() = filter { v -> !v.isFinished(watched) }
+        val b = base.clean().let { if (refreshing) it.shuffled() else it }
+        val e = extra.clean()
+        // One suggestion from history every third video.
+        val mixed = mutableListOf<VideoItem>()
+        val bi = b.iterator(); val ei = e.iterator()
+        while (bi.hasNext() || ei.hasNext()) {
+            repeat(2) { if (bi.hasNext()) mixed += bi.next() }
+            if (ei.hasNext()) mixed += ei.next()
+        }
+        val all = mixed.distinctBy { it.url }
+        val (old, fresh) = all.partition { videoIdOf(it.url) in shown }
+        return fresh + old.shuffled()
     }
 
     fun loadMore() {
@@ -155,14 +213,28 @@ class HomeViewModel(
         _state.update { it.copy(isLoadingMore = true) }
         job = viewModelScope.launch {
             val result = runCatching { innerTube.homeFeed(page) }.getOrNull()
+            val watched = watchedIds.value
+            val items = result?.items.orEmpty().filter { v -> !v.isFinished(watched) }
+            shown += items.mapNotNull { videoIdOf(it.url) }
             _state.update {
                 it.copy(
-                    videos = (it.videos + result?.items.orEmpty()).distinctBy { v -> v.url },
+                    videos = (it.videos + items).distinctBy { v -> v.url },
                     nextPage = result?.nextPage,
                     isLoadingMore = false,
                 )
             }
         }
+    }
+
+    /** Finished here, or on the account according to YouTube's own progress bar. */
+    private fun VideoItem.isFinished(watched: Set<String>) =
+        (watchedFraction ?: 0f) >= FINISHED || videoIdOf(url) in watched
+
+    private companion object {
+        const val FINISHED = 0.9f
+        const val RECENT_POOL = 15
+        const val SEEDS = 3
+        const val PER_SEED = 6
     }
 }
 
